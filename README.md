@@ -56,11 +56,11 @@ The issues table is off until you list repos in the `issues` block:
 ```hcl
 issues {
   assigned_repos = ["hashicorp/*"]             # only issues assigned to you
-  all_repos      = ["YakDriver/gh-averyindex"] # every open issue
+  all_repos      = ["YakDriver/*"]             # every open issue
 }
 ```
 
-`assigned_repos` takes globs. `all_repos` takes exact `owner/name`, since each one becomes a `repo:` search. A repo in both lists gets every issue.
+`assigned_repos` takes globs. `all_repos` takes exact `owner/name`, which becomes a `repo:` search, or `owner/*`, which becomes a `user:` search covering every repo the owner has, including ones created later. Other globs are errors, since search has none. A repo in both lists gets every issue.
 
 The table has three columns. The memory jogger before the issue link is yours, like on PRs. Assignees and PRs (open PRs that close the issue on merge) are regenerated. An issue that closes, or stops matching the config (for example, you're unassigned), leaves the table. It doesn't move to the merged page. `search.include_private` and `search.extra_query` apply to issue searches too, and closing PRs in private repos are left out of the PRs column unless `include_private` is on.
 

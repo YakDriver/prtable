@@ -294,11 +294,9 @@ func (c *Config) compile() (*rules, error) {
 			fail("issues.assigned_repos: bad repo glob %q: %v", g, err)
 		}
 	}
-	// all_repos becomes repo: search qualifiers, and search has no globs.
 	for _, repo := range is.AllRepos {
-		owner, name, ok := strings.Cut(repo, "/")
-		if !ok || owner == "" || name == "" || strings.ContainsAny(repo, "*?[]\\ ") || strings.Contains(name, "/") {
-			fail("issues.all_repos: %q must be an exact owner/name, not a glob", repo)
+		if _, err := repoQualifier(repo); err != nil {
+			fail("issues.all_repos: %v", err)
 		}
 	}
 	if is.enabled() {
@@ -313,6 +311,21 @@ func (c *Config) compile() (*rules, error) {
 		return nil, err
 	}
 	return r, nil
+}
+
+var reRepoSetting = regexp.MustCompile(`^[\w.-]+/(?:\*|[\w.-]+)$`)
+
+// repoQualifier turns a repo setting into a GitHub search qualifier: owner/*
+// becomes user:owner (every repo owner has) and an exact owner/name becomes
+// repo:owner/name. Search has no other globs, so any other shape is an error.
+func repoQualifier(repo string) (string, error) {
+	if !reRepoSetting.MatchString(repo) {
+		return "", fmt.Errorf("%q must be owner/name or owner/*", repo)
+	}
+	if owner, ok := strings.CutSuffix(repo, "/*"); ok {
+		return "user:" + owner, nil
+	}
+	return "repo:" + repo, nil
 }
 
 func matchAny(globs []string, repo string) bool {
@@ -341,7 +354,7 @@ func (r *rules) wantRepo(repo string, private bool) bool {
 // repo. Private repos are filtered separately.
 func (r *rules) wantIssue(repo string, assignedToMe bool) bool {
 	is := r.cfg.Issues
-	if slices.ContainsFunc(is.AllRepos, func(x string) bool { return strings.EqualFold(x, repo) }) {
+	if matchAny(is.AllRepos, repo) {
 		return true
 	}
 	return assignedToMe && matchAny(is.AssignedRepos, repo)

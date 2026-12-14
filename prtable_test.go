@@ -445,7 +445,7 @@ func TestEnsureDoneBlock(t *testing.T) {
 func TestIssuesConfig(t *testing.T) {
 	r := testRules(t, func(c *Config) {
 		c.Issues.AssignedRepos = []string{"hashicorp/*"}
-		c.Issues.AllRepos = []string{"YakDriver/gh-averyindex"}
+		c.Issues.AllRepos = []string{"YakDriver/gh-averyindex", "cloudposse/*"}
 	})
 	cases := []struct {
 		repo     string
@@ -456,6 +456,7 @@ func TestIssuesConfig(t *testing.T) {
 		{"hashicorp/terraform-provider-aws", false, false},
 		{"yakdriver/GH-AveryIndex", false, true},
 		{"YakDriver/oschmod", true, false},
+		{"CloudPosse/atmos", false, true},
 	}
 	for _, c := range cases {
 		if got := r.wantIssue(c.repo, c.assigned); got != c.want {
@@ -469,12 +470,32 @@ func TestIssuesConfig(t *testing.T) {
 	cfg := defaultConfig()
 	cfg.Wiki.URL = "https://github.com/o/r.wiki.git"
 	cfg.Issues.AssignedRepos = []string{"["}
-	cfg.Issues.AllRepos = []string{"hashicorp/*", "noslash"}
+	cfg.Issues.AllRepos = []string{"hashicorp/*", "hashicorp/terraform-*", "noslash"}
 	cfg.Issues.Heading = cfg.Wiki.OpenHeading
 	_, err := cfg.compile()
-	for _, want := range []string{`issues.assigned_repos: bad repo glob "["`, `"hashicorp/*" must be an exact`, `"noslash" must be an exact`, "must differ"} {
+	for _, want := range []string{`issues.assigned_repos: bad repo glob "["`, `issues.all_repos: "hashicorp/terraform-*" must be owner/name or owner/*`, `"noslash" must be`, "must differ"} {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("missing %q in:\n%v", want, err)
+		}
+	}
+	if err != nil && strings.Contains(err.Error(), `"hashicorp/*"`) {
+		t.Errorf("owner/* should be allowed in all_repos:\n%v", err)
+	}
+}
+
+func TestRepoQualifier(t *testing.T) {
+	for repo, want := range map[string]string{
+		"YakDriver/*":         "user:YakDriver",
+		"YakDriver/prtable":   "repo:YakDriver/prtable",
+		"hashicorp/aws-sdk.x": "repo:hashicorp/aws-sdk.x",
+	} {
+		if got, err := repoQualifier(repo); err != nil || got != want {
+			t.Errorf("repoQualifier(%q) = %q, %v; want %q", repo, got, err, want)
+		}
+	}
+	for _, repo := range []string{"noslash", "YakDriver/pr*", "*/prtable", "*/*", "YakDriver/", "/prtable", "a/b/c", "Yak Driver/x", "YakDriver/[ab]"} {
+		if _, err := repoQualifier(repo); err == nil || !strings.Contains(err.Error(), "must be owner/name or owner/*") {
+			t.Errorf("repoQualifier(%q): want shape error, got %v", repo, err)
 		}
 	}
 }
@@ -585,7 +606,7 @@ func TestEnsureIssuesBlock(t *testing.T) {
 func TestSyncIssues(t *testing.T) {
 	r := testRules(t, func(c *Config) {
 		c.Issues.AssignedRepos = []string{"hashicorp/*"}
-		c.Issues.AllRepos = []string{"YakDriver/gh-averyindex"}
+		c.Issues.AllRepos = []string{"YakDriver/gh-averyindex", "cloudposse/*"}
 	})
 	keep := "https://github.com/YakDriver/gh-averyindex/issues/12"
 	gone := "https://github.com/YakDriver/gh-averyindex/issues/9"
@@ -615,6 +636,7 @@ func TestSyncIssues(t *testing.T) {
 	wantQ := []string{
 		"is:issue is:open archived:false assignee:me sort:created-asc",
 		"is:issue is:open archived:false repo:YakDriver/gh-averyindex sort:created-asc",
+		"is:issue is:open archived:false user:cloudposse sort:created-asc",
 	}
 	if !slices.Equal(queries, wantQ) {
 		t.Errorf("queries:\n got %q\nwant %q", queries, wantQ)

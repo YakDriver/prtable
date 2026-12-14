@@ -121,6 +121,7 @@ issues {
   # owner/name globs, e.g. "hashicorp/*": list issues assigned to you.
   assigned_repos = []
 
-  # Exact owner/name: list every open issue, assigned to you or not.
+  # Exact owner/name, or owner/* for every repo owner has: list every open
+  # issue, assigned to you or not. Other globs aren't allowed.
   all_repos = []
 }

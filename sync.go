@@ -397,7 +397,8 @@ func (s *syncer) openIssues() ([]*issue, error) {
 		queries = append(queries, fmt.Sprintf("is:issue is:open %s assignee:%s sort:created-asc", extra, s.me))
 	}
 	for _, repo := range is.AllRepos {
-		queries = append(queries, fmt.Sprintf("is:issue is:open %s repo:%s sort:created-asc", extra, repo))
+		qual, _ := repoQualifier(repo) // compile checked it
+		queries = append(queries, fmt.Sprintf("is:issue is:open %s %s sort:created-asc", extra, qual))
 	}
 
 	var out []*issue
