@@ -25,6 +25,7 @@ type Config struct {
 	Display *DisplayConfig `hcl:"display,block"`
 	Detect  *DetectConfig  `hcl:"detect,block"`
 	Issues  *IssuesConfig  `hcl:"issues,block"`
+	Watch   *WatchConfig   `hcl:"watch,block"`
 }
 
 type WikiConfig struct {
@@ -77,6 +78,17 @@ func (c *IssuesConfig) enabled() bool {
 	return len(c.AssignedRepos) > 0 || len(c.AllRepos) > 0
 }
 
+// WatchConfig controls the optional table of open PRs anyone opened in
+// your repos. With repos empty there is no such table.
+type WatchConfig struct {
+	Heading string   `hcl:"heading,optional"`
+	Repos   []string `hcl:"repos,optional"`
+}
+
+func (c *WatchConfig) enabled() bool {
+	return len(c.Repos) > 0
+}
+
 type Verdict struct {
 	Match  string `hcl:"match"`
 	Symbol string `hcl:"symbol"`
@@ -121,6 +133,10 @@ func defaultConfig() *Config {
 			Heading:       "## Issues",
 			AssignedRepos: []string{},
 			AllRepos:      []string{},
+		},
+		Watch: &WatchConfig{
+			Heading: "## PRs in my repos",
+			Repos:   []string{},
 		},
 	}
 }
@@ -304,6 +320,23 @@ func (c *Config) compile() (*rules, error) {
 			fail("issues.heading must be a markdown heading, got %q", is.Heading)
 		} else if is.Heading == w.OpenHeading {
 			fail("issues.heading and wiki.open_heading must differ")
+		}
+	}
+
+	wa := c.Watch
+	for _, repo := range wa.Repos {
+		if _, err := repoQualifier(repo); err != nil {
+			fail("watch.repos: %v", err)
+		}
+	}
+	if wa.enabled() {
+		switch {
+		case !strings.HasPrefix(wa.Heading, "#"):
+			fail("watch.heading must be a markdown heading, got %q", wa.Heading)
+		case wa.Heading == w.OpenHeading:
+			fail("watch.heading and wiki.open_heading must differ")
+		case is.enabled() && wa.Heading == is.Heading:
+			fail("watch.heading and issues.heading must differ")
 		}
 	}
 

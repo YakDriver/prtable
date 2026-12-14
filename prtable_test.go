@@ -545,10 +545,10 @@ func TestIssueCells(t *testing.T) {
 }
 
 func TestCheckComplete(t *testing.T) {
-	if err := checkComplete("q", 3, 3); err != nil {
+	if err := checkComplete("q", 3, 3, "x"); err != nil {
 		t.Error(err)
 	}
-	if err := checkComplete("q", 1000, 3456); err == nil || !strings.Contains(err.Error(), "1000 of 3456") {
+	if err := checkComplete("q", 1000, 3456, "watch.repos"); err == nil || !strings.Contains(err.Error(), "1000 of 3456") || !strings.Contains(err.Error(), "narrow watch.repos") {
 		t.Errorf("want incomplete-result error, got %v", err)
 	}
 }
@@ -662,5 +662,199 @@ func TestSyncIssues(t *testing.T) {
 		if !strings.Contains(notes, want) {
 			t.Errorf("notes missing %q:\n%s", want, notes)
 		}
+	}
+}
+
+func TestWatchConfig(t *testing.T) {
+	if testRules(t, nil).cfg.Watch.enabled() {
+		t.Error("watch should be off by default")
+	}
+	cfg := defaultConfig()
+	cfg.Wiki.URL = "https://github.com/o/r.wiki.git"
+	cfg.Watch.Repos = []string{"YakDriver/*", "YakDriver/prtable", "YakDriver/pr*"}
+	cfg.Watch.Heading = "PRs in my repos"
+	_, err := cfg.compile()
+	for _, want := range []string{`watch.repos: "YakDriver/pr*" must be owner/name or owner/*`, "watch.heading must be a markdown heading"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("missing %q in:\n%v", want, err)
+		}
+	}
+	if err != nil && strings.Contains(err.Error(), `"YakDriver/*"`) {
+		t.Errorf("owner/* should be allowed in watch.repos:\n%v", err)
+	}
+	for heading, want := range map[string]string{
+		cfg.Wiki.OpenHeading: "watch.heading and wiki.open_heading must differ",
+		cfg.Issues.Heading:   "watch.heading and issues.heading must differ",
+	} {
+		cfg.Watch.Repos, cfg.Watch.Heading = []string{"YakDriver/*"}, heading
+		cfg.Issues.AllRepos = []string{"YakDriver/*"}
+		if _, err := cfg.compile(); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("heading %q: want %q, got %v", heading, want, err)
+		}
+	}
+}
+
+func TestChecksCell(t *testing.T) {
+	cases := map[string]string{
+		"SUCCESS": "✅", "FAILURE": "❌", "ERROR": "❌", "PENDING": "⏳", "EXPECTED": "⏳", "": "—",
+	}
+	for state, want := range cases {
+		if got := checksCell(state); got != want {
+			t.Errorf("checksCell(%q) = %s, want %s", state, got, want)
+		}
+	}
+	p := testWatched("https://github.com/o/r/pull/1", "o/r", "2026-01-02T03:04:05Z", "")
+	if got := p.checkState(); got != "" {
+		t.Errorf("no rollup: got %q", got)
+	}
+	p = testWatched("https://github.com/o/r/pull/1", "o/r", "2026-01-02T03:04:05Z", "FAILURE")
+	if got := p.checkState(); got != "FAILURE" {
+		t.Errorf("rollup: got %q", got)
+	}
+}
+
+func TestAuthorCell(t *testing.T) {
+	for login, want := range map[string]string{"dependabot[bot]": "dependabot", "dependabot": "dependabot", "someone": "someone", "": "—"} {
+		if got := authorCell(actor{login}); got != want {
+			t.Errorf("authorCell(%q) = %q, want %q", login, got, want)
+		}
+	}
+}
+
+// testWatched is an open PR as the watch search returns it. state "" means
+// the head commit has no checks.
+func testWatched(url, repo, created, state string) *watchedPR {
+	p := &watchedPR{URL: url, Title: "Bump golang.org/x/tools from 0.38.0 to 0.39.0 in /tools", CreatedAt: created}
+	p.Repository.NameWithOwner = repo
+	p.Author.Login = "dependabot"
+	var c struct {
+		Commit struct {
+			StatusCheckRollup *struct{ State string }
+		}
+	}
+	if state != "" {
+		c.Commit.StatusCheckRollup = &struct{ State string }{state}
+	}
+	p.Commits.Nodes = append(p.Commits.Nodes, c)
+	return p
+}
+
+func TestSyncWatch(t *testing.T) {
+	r := testRules(t, func(c *Config) {
+		c.Watch.Repos = []string{"YakDriver/*", "hashicorp/terraform-plugin-testing"}
+		c.Search.ExcludeRepos = []string{"YakDriver/fardvag"}
+		c.Search.IncludeRepos = []string{"hashicorp/*"} // doesn't apply to watch
+		c.Display.Timezone = "America/New_York"
+	})
+	newest := testWatched("https://github.com/YakDriver/swissshepherd/pull/134", "YakDriver/swissshepherd", "2026-03-01T02:00:00Z", "SUCCESS")
+	newest.Author.Login, newest.Title, newest.IsDraft = "contributor", "New resource: `aws_thing` for | pipes in tables now", true
+	old := testWatched("https://github.com/YakDriver/swissshepherd/pull/115", "YakDriver/swissshepherd", "2025-11-20T12:00:00Z", "")
+	mid := testWatched("https://github.com/hashicorp/terraform-plugin-testing/pull/580", "hashicorp/terraform-plugin-testing", "2026-02-10T12:00:00Z", "PENDING")
+	mid.Author.Login = "github-actions[bot]"
+	listed := testWatched("https://github.com/YakDriver/smarterr/pull/88", "YakDriver/smarterr", "2026-02-20T12:00:00Z", "FAILURE")
+	secret := testWatched("https://github.com/YakDriver/secret/pull/1", "YakDriver/secret", "2026-02-21T12:00:00Z", "")
+	secret.Repository.IsPrivate = true
+	excluded := testWatched("https://github.com/YakDriver/fardvag/pull/2", "YakDriver/fardvag", "2026-02-22T12:00:00Z", "")
+
+	var queries []string
+	s := &syncer{r: r, me: "me", watchSearch: func(q string) ([]*watchedPR, error) {
+		queries = append(queries, q)
+		if strings.Contains(q, "user:YakDriver") {
+			return []*watchedPR{newest, secret, excluded, listed, old}, nil
+		}
+		return []*watchedPR{mid, newest}, nil // a duplicate is listed once
+	}}
+	got, err := s.syncWatch([]*row{{URL: listed.URL}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantQ := []string{
+		"is:pr is:open archived:false user:YakDriver sort:created-desc",
+		"is:pr is:open archived:false repo:hashicorp/terraform-plugin-testing sort:created-desc",
+	}
+	if !slices.Equal(queries, wantQ) {
+		t.Errorf("queries:\n got %q\nwant %q", queries, wantQ)
+	}
+	want := []watchRow{
+		{URL: newest.URL, Jog: `aws_thing for \| pipes in tables… (swissshepherd)`, Draft: true, Author: "contributor", Opened: "2026-02-28", Checks: "✅"},
+		{URL: mid.URL, Jog: "Bump golang.org/x/tools from 0.38.0 to 0.39.0… (terraform-plugin-testing)", Author: "github-actions", Opened: "2026-02-10", Checks: "⏳"},
+		{URL: old.URL, Jog: "Bump golang.org/x/tools from 0.38.0 to 0.39.0… (swissshepherd)", Author: "dependabot", Opened: "2025-11-20", Checks: "—"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %d rows, want %d: %+v", len(got), len(want), got)
+	}
+	for i := range want {
+		if *got[i] != want[i] {
+			t.Errorf("row %d:\n got %+v\nwant %+v", i, *got[i], want[i])
+		}
+	}
+	if notes := strings.Join(s.notes, "\n"); !strings.Contains(notes, "skipped 1 PR(s) in private YakDriver/secret") {
+		t.Errorf("notes missing private skip:\n%s", notes)
+	}
+
+	s.watchSearch = func(string) ([]*watchedPR, error) { return nil, checkComplete("q", 1000, 1200, "watch.repos") }
+	if _, err := s.syncWatch(nil); err == nil || !strings.Contains(err.Error(), "1000 of 1200") {
+		t.Errorf("incomplete search should fail, got %v", err)
+	}
+}
+
+func TestEnsureWatchBlock(t *testing.T) {
+	h := "## PRs in my repos"
+	empty := watchStart + "\n" + watchEnd
+	open := "## PRs in process\n\n" + openStart + "\nx\n" + openEnd + "\n\n## Today\n"
+	if got, want := ensureWatchBlock(open, h), "## PRs in process\n\n"+openStart+"\nx\n"+openEnd+"\n\n"+h+"\n\n"+empty+"\n\n## Today\n"; got != want {
+		t.Errorf("after open table:\ngot  %q\nwant %q", got, want)
+	}
+	withIssues := ensureIssuesBlock(open, "## Issues")
+	got := ensureWatchBlock(withIssues, h)
+	if want := openEnd + "\n\n## Issues\n\n" + issuesStart + "\n" + issuesEnd + "\n\n" + h + "\n\n" + empty + "\n\n## Today\n"; !strings.HasSuffix(got, want) {
+		t.Errorf("after issues table:\ngot  %q\nwant suffix %q", got, want)
+	}
+	if ensureWatchBlock(got, h) != got {
+		t.Error("ensureWatchBlock is not idempotent")
+	}
+	withHeading := strings.Replace(withIssues, "## Today", h+"\n\nnotes\n\n## Today", 1)
+	if got := ensureWatchBlock(withHeading, h); !strings.Contains(got, h+"\n\n"+empty+"\n\nnotes") {
+		t.Errorf("existing heading: got %q", got)
+	}
+}
+
+func TestRenderWatch(t *testing.T) {
+	r := testRules(t, func(c *Config) { c.Watch.Repos = []string{"YakDriver/*"} })
+	oldRow := "| Old [#1](https://github.com/YakDriver/x/pull/1) | me | 2025-01-01 | ✅ |"
+	open := ensureOpenBlock("", r.cfg.Wiki.OpenHeading)
+	open = ensureWatchBlock(open, r.cfg.Watch.Heading)
+	open, err := replaceBlock(open, watchStart, watchEnd, watchHeader+"\n"+oldRow+"\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := ensureDoneBlock("", r.cfg.Wiki.MergedHeading, r.cfg.Wiki.OtherHeading)
+	x := &watchRow{URL: "https://github.com/YakDriver/copyplop/pull/27", Jog: "Add header (copyplop)", Draft: true, Author: "dependabot", Opened: "2026-03-01", Checks: "❌"}
+	stamp := time.Date(2026, 3, 2, 0, 0, 0, 0, time.UTC)
+	got, _, err := render(r, open, done, tables{watch: []*watchRow{x}, withWatch: true}, stamp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := extractBlock(got, watchStart, watchEnd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(block, oldRow) {
+		t.Errorf("old row should be replaced:\n%s", block)
+	}
+	for _, want := range []string{
+		watchHeader + "\n| Add header (copyplop) [#27](https://github.com/YakDriver/copyplop/pull/27) 🚧 | dependabot | 2026-03-01 | ❌ |\n",
+		"\nLegend — **PR**: 🚧 draft (no mark = ready); non-default repo tagged in parens;",
+		"**Checks**: ✅ passing / ❌ failing / ⏳ pending / — none",
+	} {
+		if !strings.Contains(block, want) {
+			t.Errorf("block missing %q:\n%s", want, block)
+		}
+	}
+
+	// Turned off: the generated table goes, the heading stays.
+	off, removed := removeBlock(got, watchStart, watchEnd)
+	if !removed || strings.Contains(off, watchStart) || strings.Contains(off, "copyplop") || !strings.HasSuffix(off, r.cfg.Watch.Heading+"\n") {
+		t.Errorf("removed %v, got %q", removed, off)
 	}
 }

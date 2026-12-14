@@ -3,9 +3,10 @@
 // It finds open PRs tied to you (author, assignee, ... per config), refreshes
 // an "in process" table on one wiki page, and moves merged PRs to the top of
 // a table on another. Hand-edited cells (memory jogger, Desc, Depends On) and
-// row order are preserved. Optionally, it also keeps an issues table on the
-// open page. Everything about your setup lives in an HCL config
-// file; run prtable -init to write a commented starter.
+// row order are preserved. Optionally, it also keeps an issues table and a
+// table of PRs anyone opened in your repos on the open page. Everything
+// about your setup lives in an HCL config file; run prtable -init to write a
+// commented starter.
 //
 // Usage:
 //
@@ -114,6 +115,14 @@ func run(r *rules, dir string, dryRun bool) error {
 		open = o
 		fmt.Println("• removed the issues table (no issues repos configured); delete its heading by hand if you like")
 	}
+	// After the issues block, so a new watch table lands below it.
+	withWatch := r.cfg.Watch.enabled()
+	if withWatch {
+		open = ensureWatchBlock(open, r.cfg.Watch.Heading)
+	} else if o, removed := removeBlock(open, watchStart, watchEnd); removed {
+		open = o
+		fmt.Println("• removed the PRs-in-my-repos table (no watch repos configured); delete its heading by hand if you like")
+	}
 
 	openBlock, err := extractBlock(open, openStart, openEnd)
 	if err != nil {
@@ -158,6 +167,12 @@ func run(r *rules, dir string, dryRun bool) error {
 			return err
 		}
 	}
+	var watchRows []*watchRow
+	if withWatch {
+		if watchRows, err = s.syncWatch(openRows); err != nil {
+			return err
+		}
+	}
 	for _, n := range s.notes {
 		fmt.Println("•", n)
 	}
@@ -168,7 +183,7 @@ func run(r *rules, dir string, dryRun bool) error {
 	if stamp.IsZero() {
 		stamp = time.Now()
 	}
-	t := tables{open: openRows, done: doneRows, issues: issueRows, withIssues: withIssues}
+	t := tables{open: openRows, done: doneRows, issues: issueRows, withIssues: withIssues, watch: watchRows, withWatch: withWatch}
 	newOpen, newDone, err := render(r, open, done, t, stamp)
 	if err != nil {
 		return err
@@ -215,6 +230,9 @@ func run(r *rules, dir string, dryRun bool) error {
 	if withIssues {
 		fmt.Printf(", %d issues", len(issueRows))
 	}
+	if withWatch {
+		fmt.Printf(", %d in my repos", len(watchRows))
+	}
 	fmt.Println()
 	return nil
 }
@@ -224,6 +242,8 @@ type tables struct {
 	open, done []*row
 	issues     []*issueRow
 	withIssues bool
+	watch      []*watchRow
+	withWatch  bool
 }
 
 func render(r *rules, open, done string, t tables, stamp time.Time) (string, string, error) {
@@ -233,6 +253,11 @@ func render(r *rules, open, done string, t tables, stamp time.Time) (string, str
 	}
 	if t.withIssues {
 		if o, err = replaceBlock(o, issuesStart, issuesEnd, r.renderIssues(t.issues)); err != nil {
+			return "", "", err
+		}
+	}
+	if t.withWatch {
+		if o, err = replaceBlock(o, watchStart, watchEnd, r.renderWatch(t.watch)); err != nil {
 			return "", "", err
 		}
 	}

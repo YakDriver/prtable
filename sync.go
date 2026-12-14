@@ -177,8 +177,10 @@ type syncer struct {
 	me    string
 	notes []string
 
-	// issueSearch replaces gh.searchIssues in tests.
+	// issueSearch and watchSearch replace gh.searchIssues and
+	// gh.searchWatched in tests.
 	issueSearch func(q string) ([]*issue, error)
+	watchSearch func(q string) ([]*watchedPR, error)
 }
 
 func (s *syncer) note(format string, args ...any) {
@@ -468,6 +470,95 @@ func (s *syncer) syncIssues(rows []*issueRow) ([]*issueRow, error) {
 			Assignees: assigneesCell(i), PRs: issuePRsCell(i, s.r.cfg.Search.IncludePrivate),
 		})
 		s.note("added %s", i.URL)
+	}
+	return out, nil
+}
+
+// checksCell maps a commit's combined check state to a symbol.
+func checksCell(state string) string {
+	switch state {
+	case "SUCCESS":
+		return "✅"
+	case "FAILURE", "ERROR":
+		return "❌"
+	case "PENDING", "EXPECTED":
+		return "⏳"
+	default:
+		return "—"
+	}
+}
+
+// authorCell is the author's login without a [bot] suffix, so a bot reads
+// the same whichever API reported it. A deleted account has no login.
+func authorCell(a actor) string {
+	if a.Login == "" {
+		return "—"
+	}
+	return strings.TrimSuffix(a.Login, "[bot]")
+}
+
+// watched returns the open PRs, by anyone, in watch.repos, deduplicated and
+// newest first. Like the PR table, it skips private repos unless
+// include_private and anything in exclude_repos; include_repos doesn't
+// apply, since watch.repos already says where to look.
+func (s *syncer) watched() ([]*watchedPR, error) {
+	sc := s.r.cfg.Search
+	search := s.watchSearch
+	if search == nil {
+		search = s.gh.searchWatched
+	}
+	var out []*watchedPR
+	seen := map[string]bool{}
+	private := map[string]int{}
+	for _, repo := range s.r.cfg.Watch.Repos {
+		qual, _ := repoQualifier(repo) // compile checked it
+		q := strings.Join(strings.Fields(fmt.Sprintf("is:pr is:open %s %s sort:created-desc", sc.ExtraQuery, qual)), " ")
+		found, err := search(q)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range found {
+			if seen[p.URL] {
+				continue
+			}
+			seen[p.URL] = true
+			name := p.Repository.NameWithOwner
+			switch {
+			case p.Repository.IsPrivate && !sc.IncludePrivate:
+				private[name]++
+			case matchAny(sc.ExcludeRepos, name):
+			default:
+				out = append(out, p)
+			}
+		}
+	}
+	for _, repo := range slices.Sorted(maps.Keys(private)) {
+		s.note("skipped %d PR(s) in private %s from the watch table (search.include_private is off)", private[repo], repo)
+	}
+	slices.SortStableFunc(out, func(a, b *watchedPR) int { return strings.Compare(b.CreatedAt, a.CreatedAt) })
+	return out, nil
+}
+
+// syncWatch rebuilds the watch table from GitHub, leaving out PRs already in
+// the open table so nothing is listed twice.
+func (s *syncer) syncWatch(open []*row) ([]*watchRow, error) {
+	found, err := s.watched()
+	if err != nil {
+		return nil, err
+	}
+	onOpen := map[string]bool{}
+	for _, x := range open {
+		onOpen[x.URL] = true
+	}
+	var out []*watchRow
+	for _, p := range found {
+		if onOpen[p.URL] {
+			continue
+		}
+		out = append(out, &watchRow{
+			URL: p.URL, Jog: s.r.jog(p.Title, p.Repository.NameWithOwner), Draft: p.IsDraft,
+			Author: authorCell(p.Author), Opened: s.r.dateCell(p.CreatedAt), Checks: checksCell(p.checkState()),
+		})
 	}
 	return out, nil
 }
