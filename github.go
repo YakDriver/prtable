@@ -67,6 +67,47 @@ func (i *issue) assignedTo(login string) bool {
 	return slices.ContainsFunc(i.Assignees.Nodes, func(a actor) bool { return strings.EqualFold(a.Login, login) })
 }
 
+// watchFragment is what the watch table needs: less than prFragment, plus
+// when the PR was opened and the combined check state of its last commit.
+// statusCheckRollup is null when the commit has no checks.
+const watchFragment = `
+fragment watched on PullRequest {
+  title url isDraft createdAt
+  repository { nameWithOwner isPrivate }
+  author { login }
+  commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+}`
+
+// watchedPR mirrors watchFragment.
+type watchedPR struct {
+	Title      string
+	URL        string
+	IsDraft    bool
+	CreatedAt  string
+	Repository struct {
+		NameWithOwner string
+		IsPrivate     bool
+	}
+	Author  actor // empty for a deleted account
+	Commits struct {
+		Nodes []struct {
+			Commit struct {
+				StatusCheckRollup *struct{ State string }
+			}
+		}
+	}
+}
+
+// checkState is the head commit's combined check state (SUCCESS, FAILURE,
+// ERROR, PENDING, EXPECTED), or "" if it has no checks.
+func (p *watchedPR) checkState() string {
+	n := p.Commits.Nodes
+	if len(n) == 0 || n[0].Commit.StatusCheckRollup == nil {
+		return ""
+	}
+	return n[0].Commit.StatusCheckRollup.State
+}
+
 // pullRequest mirrors prFragment. encoding/json matches field names
 // case-insensitively, so no struct tags are needed.
 type pullRequest struct {
@@ -183,15 +224,30 @@ func (g *github) searchIssues(q string) ([]*issue, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := checkComplete(q, len(all), total); err != nil {
+	if err := checkComplete(q, len(all), total, "issues.all_repos or issues.assigned_repos"); err != nil {
 		return nil, err
 	}
 	return all, nil
 }
 
-func checkComplete(q string, got, total int) error {
+// searchWatched returns every PR matching q for the watch table. Like
+// searchIssues, an incomplete result is an error.
+func (g *github) searchWatched(q string) ([]*watchedPR, error) {
+	all, total, err := searchAll(g, q, "watched", watchFragment, func(p *watchedPR) string { return p.URL })
+	if err != nil {
+		return nil, err
+	}
+	if err := checkComplete(q, len(all), total, "watch.repos"); err != nil {
+		return nil, err
+	}
+	return all, nil
+}
+
+// checkComplete fails a search that matched more than it returned. narrow
+// names the settings to change.
+func checkComplete(q string, got, total int, narrow string) error {
 	if got < total {
-		return fmt.Errorf("search %q returned %d of %d issues (GitHub search stops at 1,000); narrow issues.all_repos or issues.assigned_repos", q, got, total)
+		return fmt.Errorf("search %q returned %d of %d results (GitHub search stops at 1,000); narrow %s", q, got, total, narrow)
 	}
 	return nil
 }

@@ -5,6 +5,7 @@
 - **In process**, on one page: open PRs you wrote or are assigned to, with draft status, linked issues, test output, Copilot and human review, and unresolved review threads.
 - **Merged**, at the top of another page: PRs that merged, newest first.
 - **Issues** (optional), on the in-process page: open issues assigned to you in some repos, and every open issue in others.
+- **PRs in my repos** (optional), on the in-process page: open PRs anyone opened in repos you own, such as contributors' and dependabot's.
 
 You run it by hand. Each run reads the current state from GitHub, refreshes the generated columns, moves merged PRs to the merged table, adds new PRs, and pushes the wiki. If nothing changed, it pushes nothing.
 
@@ -56,17 +57,35 @@ The issues table is off until you list repos in the `issues` block:
 ```hcl
 issues {
   assigned_repos = ["hashicorp/*"]             # only issues assigned to you
-  all_repos      = ["YakDriver/gh-averyindex"] # every open issue
+  all_repos      = ["YakDriver/*"]             # every open issue
 }
 ```
 
-`assigned_repos` takes globs. `all_repos` takes exact `owner/name`, since each one becomes a `repo:` search. A repo in both lists gets every issue.
+`assigned_repos` takes globs. `all_repos` takes exact `owner/name`, which becomes a `repo:` search, or `owner/*`, which becomes a `user:` search covering every repo the owner has, including ones created later. Other globs are errors, since search has none. A repo in both lists gets every issue.
 
 The table has three columns. The memory jogger before the issue link is yours, like on PRs. Assignees and PRs (open PRs that close the issue on merge) are regenerated. An issue that closes, or stops matching the config (for example, you're unassigned), leaves the table. It doesn't move to the merged page. `search.include_private` and `search.extra_query` apply to issue searches too, and closing PRs in private repos are left out of the PRs column unless `include_private` is on.
 
 If an issue search matches more than GitHub search returns (1,000 results), `prtable` stops with an error instead of dropping the rows it didn't see. If you empty both lists, the next run removes the generated table and leaves the heading for you to delete.
 
 On the first run with issues configured, the table goes under `issues.heading` (default `## Issues`) if the open page has that heading, otherwise right after the PR table.
+
+## PRs in my repos
+
+The in-process table only finds PRs tied to you by `search.roles`, so a contributor's or dependabot's PR in your own repo doesn't show up there. The watch table lists those. It's off until you list repos:
+
+```hcl
+watch {
+  repos = ["YakDriver/*"]
+}
+```
+
+`repos` takes `owner/*` (a `user:` search) or an exact `owner/name` (a `repo:` search), like `issues.all_repos`.
+
+The table has four columns: the PR (a shortened title tagged with its repo, 🚧 if draft), its author, the date it was opened, and its checks (✅ passing, ❌ failing, ⏳ pending, — none). Rows are newest first, so stale bot PRs sink to the bottom. Forks and old repos are included. PRs already in the in-process table aren't repeated.
+
+Nothing in the table is yours to edit: it's rebuilt every run. A PR that closes or merges leaves the table and doesn't move to the merged page. `search.include_private`, `search.exclude_repos`, and `search.extra_query` apply; `search.include_repos` doesn't. As with issues, a search that matches more than GitHub returns is an error, and emptying `repos` removes the generated table and leaves the heading.
+
+On the first run, the table goes under `watch.heading` (default `## PRs in my repos`) if the open page has that heading, otherwise right after the issues table, or after the PR table if there's no issues table.
 
 ## Example: a Terraform provider maintainer
 

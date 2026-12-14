@@ -121,6 +121,25 @@ issues {
   # owner/name globs, e.g. "hashicorp/*": list issues assigned to you.
   assigned_repos = []
 
-  # Exact owner/name: list every open issue, assigned to you or not.
+  # Exact owner/name, or owner/* for every repo owner has: list every open
+  # issue, assigned to you or not. Other globs aren't allowed.
   all_repos = []
+}
+
+watch {
+  # An optional table on open_page of open PRs anyone opened in your repos:
+  # contributors, dependabot, and so on. With repos empty there is no such
+  # table. It's rebuilt every run, newest first; PRs already in the open
+  # table aren't repeated, and PRs that close or merge just leave it.
+  # search.include_private, search.exclude_repos, and search.extra_query
+  # apply; search.include_repos doesn't.
+
+  # On the first run, the table goes under this heading if open_page has
+  # it, otherwise with this heading right after the issues table (or the
+  # PR table if there's no issues table).
+  heading = "## PRs in my repos"
+
+  # owner/* for every repo owner has, or an exact owner/name. Other globs
+  # aren't allowed.
+  repos = []
 }
